@@ -14,9 +14,17 @@ permissions:
   actions: read
 concurrency:
   job-discriminator: ${{ github.event.inputs.upstream_tag || github.run_id }}
-engine: copilot
-model: gpt-6-luna
+engine:
+  id: codex
+  model: gpt-6.2-sol
+  env:
+    OPENAI_API_KEY: ${{ secrets.API_KEY }}
+    OPENAI_BASE_URL: https://sub.h4rvey.com/v1
 model-routing: false
+network:
+  allowed:
+    - defaults
+    - sub.h4rvey.com
 tools:
   github:
     toolsets: [repos, actions]
