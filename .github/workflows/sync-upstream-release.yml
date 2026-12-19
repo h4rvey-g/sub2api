@@ -170,7 +170,7 @@ jobs:
             git push origin "refs/tags/${CUSTOM_TAG}"
           fi
 
-          active_release_runs="$(gh run list --workflow release.yml --limit 50 --json status --jq '[.[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting")] | length')"
+          active_release_runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --limit 50 --json status --jq '[.[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting")] | length')"
           if (( active_release_runs > 0 )); then
             echo "An existing release run is active; the next monitor cycle will retry."
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -184,4 +184,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CUSTOM_TAG: ${{ needs.validate-and-test.outputs.custom_tag }}
-        run: gh workflow run release.yml --ref main -f "tag=${CUSTOM_TAG}"
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f "tag=${CUSTOM_TAG}"
