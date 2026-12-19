@@ -163,9 +163,9 @@ jobs:
               backend/internal/server/middleware/api_key_auth_test.go \
               backend/internal/server/middleware/api_key_auth_google_test.go
             [[ "$(git write-tree)" == "$TESTED_TREE" ]]
-            git -c user.name='github-actions[bot]' \
-              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              commit -m "release: ${CUSTOM_TAG} with Chinese balance errors"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "release: ${CUSTOM_TAG} with Chinese balance errors"
             git tag -a "$CUSTOM_TAG" -m "Sub2API ${CUSTOM_VERSION} (upstream ${UPSTREAM_TAG})"
             git push origin "refs/tags/${CUSTOM_TAG}"
           fi
