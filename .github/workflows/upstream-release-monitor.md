@@ -51,11 +51,12 @@ For upstream tag `vX.Y.Z`, this fork publishes `vX.Y.Z-h4rvey.1`. Call
 `get_release_by_tag` for that exact custom tag in `h4rvey-g/sub2api`; do nothing
 only if that release exists (treat only an explicit not-found result as absent).
 Use `actions` tools to check for an already queued or in-progress
-`Sync upstream <upstream_tag>` or `Release <custom_tag>` run. **Ignore the current
-Upstream Release Monitor run**—it is necessarily in progress while this workflow
-executes, and must not block the dispatch. If a matching sync or release run
-failed within the last 24 hours, leave it for an operator instead of retrying.
-If a required lookup is uncertain, do nothing.
+`Sync upstream <upstream_tag>` run. **Ignore the current Upstream Release Monitor
+run**—it is necessarily in progress while this workflow executes. The worker
+itself checks whether the existing `release.yml` workflow is active before it
+dispatches a release. If a matching sync run failed within the last 24 hours,
+leave it for an operator instead of retrying. If a required lookup is uncertain,
+do nothing.
 
 When a valid new release is found, dispatch only the allowed
 `sync-upstream-release` workflow with its `upstream_tag` input set to the exact
