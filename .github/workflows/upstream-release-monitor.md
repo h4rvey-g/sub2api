@@ -15,6 +15,7 @@ permissions:
 concurrency:
   job-discriminator: ${{ github.event.inputs.upstream_tag || github.run_id }}
 engine: copilot
+model-routing: false
 tools:
   github:
     toolsets: [repos, actions]
