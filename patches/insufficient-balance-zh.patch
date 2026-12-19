@@ -1,0 +1,76 @@
+diff --git a/backend/internal/server/middleware/api_key_auth.go b/backend/internal/server/middleware/api_key_auth.go
+index c28cd41cc..734e8fe72 100644
+--- a/backend/internal/server/middleware/api_key_auth.go
++++ b/backend/internal/server/middleware/api_key_auth.go
+@@ -271,7 +271,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
+ 			} else {
+ 				// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查
+ 				if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
+-					AbortWithError(c, 403, "INSUFFICIENT_BALANCE", "Insufficient account balance")
++					AbortWithError(c, 403, "INSUFFICIENT_BALANCE", insufficientBalanceMessage(apiKey.User.Balance))
+ 					return
+ 				}
+ 			}
+@@ -408,6 +408,10 @@ func apiKeyBalanceBelowAuthThreshold(balance float64, _ *config.Config) bool {
+ 	return balance <= 0
+ }
+ 
++func insufficientBalanceMessage(balance float64) string {
++	return fmt.Sprintf("您的余额不足，当前余额：$%.2f", balance)
++}
++
+ func abortIfAPIKeyGroupUnavailable(c *gin.Context, apiKey *service.APIKey) bool {
+ 	code, message, ok := validateAPIKeyGroupAvailable(apiKey)
+ 	if ok {
+diff --git a/backend/internal/server/middleware/api_key_auth_google.go b/backend/internal/server/middleware/api_key_auth_google.go
+index 1a340e513..73cc4b2b4 100644
+--- a/backend/internal/server/middleware/api_key_auth_google.go
++++ b/backend/internal/server/middleware/api_key_auth_google.go
+@@ -207,7 +207,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
+ 			c.Set(string(ContextKeySubscription), subscription)
+ 		} else {
+ 			if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
+-				abortWithGoogleError(c, 403, "Insufficient account balance")
++				abortWithGoogleError(c, 403, insufficientBalanceMessage(apiKey.User.Balance))
+ 				return
+ 			}
+ 		}
+diff --git a/backend/internal/server/middleware/api_key_auth_google_test.go b/backend/internal/server/middleware/api_key_auth_google_test.go
+index 6b5f10d48..6a13636c8 100644
+--- a/backend/internal/server/middleware/api_key_auth_google_test.go
++++ b/backend/internal/server/middleware/api_key_auth_google_test.go
+@@ -614,7 +614,7 @@ func TestApiKeyAuthWithSubscriptionGoogle_InsufficientBalance(t *testing.T) {
+ 	var resp googleErrorResponse
+ 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+ 	require.Equal(t, http.StatusForbidden, resp.Error.Code)
+-	require.Equal(t, "Insufficient account balance", resp.Error.Message)
++	require.Equal(t, "您的余额不足，当前余额：$0.00", resp.Error.Message)
+ 	require.Equal(t, "PERMISSION_DENIED", resp.Error.Status)
+ }
+ 
+@@ -682,7 +682,7 @@ func TestApiKeyAuthWithSubscriptionGoogle_RejectsExhaustedBalance(t *testing.T)
+ 	var resp googleErrorResponse
+ 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+ 	require.Equal(t, http.StatusForbidden, resp.Error.Code)
+-	require.Equal(t, "Insufficient account balance", resp.Error.Message)
++	require.Equal(t, "您的余额不足，当前余额：$0.00", resp.Error.Message)
+ 	require.Equal(t, "PERMISSION_DENIED", resp.Error.Status)
+ }
+ 
+diff --git a/backend/internal/server/middleware/api_key_auth_test.go b/backend/internal/server/middleware/api_key_auth_test.go
+index a61f3d9ee..2299efb66 100644
+--- a/backend/internal/server/middleware/api_key_auth_test.go
++++ b/backend/internal/server/middleware/api_key_auth_test.go
+@@ -1506,7 +1506,11 @@ func TestAPIKeyAuthRejectsExhaustedBalance(t *testing.T) {
+ 	router.ServeHTTP(w, req)
+ 
+ 	require.Equal(t, http.StatusForbidden, w.Code)
+-	requireAPIKeyAuthError(t, w, "INSUFFICIENT_BALANCE", "Insufficient account balance")
++	requireAPIKeyAuthError(t, w, "INSUFFICIENT_BALANCE", "您的余额不足，当前余额：$0.00")
++}
++
++func TestInsufficientBalanceMessageIncludesCurrentBalance(t *testing.T) {
++	require.Equal(t, "您的余额不足，当前余额：$-1.25", insufficientBalanceMessage(-1.25))
+ }
+ 
+ func TestAPIKeyAuthOpenAIQuotaErrorFormat(t *testing.T) {

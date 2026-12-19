@@ -20,3 +20,6 @@ backend/migrations/*.sql text eol=lf
 
 # Dockerfile
 Dockerfile text eol=lf
+
+# GitHub Agentic Workflows generated locks
+.github/workflows/*.lock.yml linguist-generated=true

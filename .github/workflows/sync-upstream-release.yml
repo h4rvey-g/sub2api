@@ -1,0 +1,187 @@
+name: Sync Upstream Release
+run-name: Sync upstream ${{ inputs.upstream_tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: Published stable tag in Wei-Shaw/sub2api
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-upstream-release
+  cancel-in-progress: false
+
+jobs:
+  validate-and-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      skip: ${{ steps.source.outputs.skip }}
+      upstream_tag: ${{ steps.source.outputs.upstream_tag }}
+      upstream_sha: ${{ steps.source.outputs.upstream_sha }}
+      custom_tag: ${{ steps.source.outputs.custom_tag }}
+      custom_version: ${{ steps.source.outputs.custom_version }}
+      tested_tree: ${{ steps.source.outputs.tested_tree }}
+      reuse_tag: ${{ steps.source.outputs.reuse_tag }}
+      existing_commit: ${{ steps.source.outputs.existing_commit }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Validate release and prepare patched source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$UPSTREAM_TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "Only stable vMAJOR.MINOR.PATCH tags are accepted" >&2
+            exit 1
+          fi
+          upstream_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+          custom_version="${upstream_version}-h4rvey.1"
+          custom_tag="v${custom_version}"
+          release_json="$(gh api "repos/Wei-Shaw/sub2api/releases/tags/${UPSTREAM_TAG}")"
+          jq -e --arg tag "$UPSTREAM_TAG" '.tag_name == $tag and .draft == false and .prerelease == false' <<<"$release_json" >/dev/null
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${custom_tag}" >/dev/null 2>&1; then
+            echo "Fork release ${custom_tag} already exists; nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          cp patches/insufficient-balance-zh.patch "$RUNNER_TEMP/insufficient-balance-zh.patch"
+          git remote add upstream https://github.com/Wei-Shaw/sub2api.git
+          git fetch --no-tags upstream "refs/tags/${UPSTREAM_TAG}:refs/tags/upstream/${UPSTREAM_TAG}"
+          upstream_sha="$(git rev-parse "refs/tags/upstream/${UPSTREAM_TAG}^{commit}")"
+
+          reuse_tag=false
+          existing_commit=""
+          if git ls-remote --exit-code origin "refs/tags/${custom_tag}" >/dev/null 2>&1; then
+            git fetch --no-tags origin "refs/tags/${custom_tag}:refs/tags/fork/${custom_tag}"
+            existing_commit="$(git rev-parse "refs/tags/fork/${custom_tag}^{commit}")"
+            existing_version="$(git show "${existing_commit}:backend/cmd/server/VERSION" | tr -d '\r\n')"
+            [[ "$existing_version" == "$custom_version" ]]
+            api_auth_source="$(git show "${existing_commit}:backend/internal/server/middleware/api_key_auth.go")"
+            google_auth_source="$(git show "${existing_commit}:backend/internal/server/middleware/api_key_auth_google.go")"
+            grep -Fq '您的余额不足，当前余额：$%.2f' <<<"$api_auth_source"
+            grep -Fq 'insufficientBalanceMessage(apiKey.User.Balance)' <<<"$google_auth_source"
+            git switch --detach "$existing_commit"
+            reuse_tag=true
+          else
+            git switch --detach "refs/tags/upstream/${UPSTREAM_TAG}"
+            [[ "$(tr -d '\r\n' < backend/cmd/server/VERSION)" == "$upstream_version" ]]
+            git apply --check "$RUNNER_TEMP/insufficient-balance-zh.patch"
+            git apply "$RUNNER_TEMP/insufficient-balance-zh.patch"
+            printf '%s\n' "$custom_version" > backend/cmd/server/VERSION
+            git add backend/cmd/server/VERSION \
+              backend/internal/server/middleware/api_key_auth.go \
+              backend/internal/server/middleware/api_key_auth_google.go \
+              backend/internal/server/middleware/api_key_auth_test.go \
+              backend/internal/server/middleware/api_key_auth_google_test.go
+          fi
+
+          tested_tree="$(git write-tree)"
+          {
+            echo "skip=false"
+            echo "upstream_tag=${UPSTREAM_TAG}"
+            echo "upstream_sha=${upstream_sha}"
+            echo "custom_version=${custom_version}"
+            echo "custom_tag=${custom_tag}"
+            echo "tested_tree=${tested_tree}"
+            echo "reuse_tag=${reuse_tag}"
+            echo "existing_commit=${existing_commit}"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v6
+        if: steps.source.outputs.skip != 'true'
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Test patched source
+        if: steps.source.outputs.skip != 'true'
+        working-directory: backend
+        run: go test ./internal/server/middleware
+
+  publish-source-tag:
+    needs: validate-and-test
+    if: needs.validate-and-test.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Create the patched source tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ needs.validate-and-test.outputs.upstream_tag }}
+          UPSTREAM_SHA: ${{ needs.validate-and-test.outputs.upstream_sha }}
+          CUSTOM_TAG: ${{ needs.validate-and-test.outputs.custom_tag }}
+          CUSTOM_VERSION: ${{ needs.validate-and-test.outputs.custom_version }}
+          TESTED_TREE: ${{ needs.validate-and-test.outputs.tested_tree }}
+          REUSE_TAG: ${{ needs.validate-and-test.outputs.reuse_tag }}
+          EXISTING_COMMIT: ${{ needs.validate-and-test.outputs.existing_commit }}
+        run: |
+          set -euo pipefail
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${CUSTOM_TAG}" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git remote add upstream https://github.com/Wei-Shaw/sub2api.git
+          git fetch --no-tags upstream "refs/tags/${UPSTREAM_TAG}:refs/tags/upstream/${UPSTREAM_TAG}"
+          [[ "$(git rev-parse "refs/tags/upstream/${UPSTREAM_TAG}^{commit}")" == "$UPSTREAM_SHA" ]]
+
+          if [[ "$REUSE_TAG" == true ]]; then
+            git fetch --no-tags origin "refs/tags/${CUSTOM_TAG}:refs/tags/fork/${CUSTOM_TAG}"
+            tag_commit="$(git rev-parse "refs/tags/fork/${CUSTOM_TAG}^{commit}")"
+            [[ "$tag_commit" == "$EXISTING_COMMIT" ]]
+            [[ "$(git rev-parse "${tag_commit}^{tree}")" == "$TESTED_TREE" ]]
+          else
+            cp patches/insufficient-balance-zh.patch "$RUNNER_TEMP/insufficient-balance-zh.patch"
+            git switch --detach "refs/tags/upstream/${UPSTREAM_TAG}"
+            git apply "$RUNNER_TEMP/insufficient-balance-zh.patch"
+            printf '%s\n' "$CUSTOM_VERSION" > backend/cmd/server/VERSION
+            git add backend/cmd/server/VERSION \
+              backend/internal/server/middleware/api_key_auth.go \
+              backend/internal/server/middleware/api_key_auth_google.go \
+              backend/internal/server/middleware/api_key_auth_test.go \
+              backend/internal/server/middleware/api_key_auth_google_test.go
+            [[ "$(git write-tree)" == "$TESTED_TREE" ]]
+            git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "release: ${CUSTOM_TAG} with Chinese balance errors"
+            git tag -a "$CUSTOM_TAG" -m "Sub2API ${CUSTOM_VERSION} (upstream ${UPSTREAM_TAG})"
+            git push origin "refs/tags/${CUSTOM_TAG}"
+          fi
+
+          active_release_runs="$(gh run list --workflow release.yml --limit 50 --json status --jq '[.[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting")] | length')"
+          if (( active_release_runs > 0 )); then
+            echo "An existing release run is active; the next monitor cycle will retry."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "custom_tag=${CUSTOM_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Dispatch the existing release and GHCR publishing workflow
+        if: steps.tag.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CUSTOM_TAG: ${{ needs.validate-and-test.outputs.custom_tag }}
+        run: gh workflow run release.yml --ref main -f "tag=${CUSTOM_TAG}"
