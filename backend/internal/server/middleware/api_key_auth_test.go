@@ -1506,7 +1506,11 @@ func TestAPIKeyAuthRejectsExhaustedBalance(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusForbidden, w.Code)
-	requireAPIKeyAuthError(t, w, "INSUFFICIENT_BALANCE", "Insufficient account balance")
+	requireAPIKeyAuthError(t, w, "INSUFFICIENT_BALANCE", "您的余额不足，当前余额：$0.00")
+}
+
+func TestInsufficientBalanceMessageIncludesCurrentBalance(t *testing.T) {
+	require.Equal(t, "您的余额不足，当前余额：$-1.25", insufficientBalanceMessage(-1.25))
 }
 
 func TestAPIKeyAuthOpenAIQuotaErrorFormat(t *testing.T) {
