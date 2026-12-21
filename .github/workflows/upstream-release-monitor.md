@@ -2,13 +2,42 @@
 name: Upstream Release Monitor
 on:
   schedule: hourly
+  needs: [preflight]
   workflow_dispatch:
     inputs:
       upstream_tag:
         description: Optional upstream release tag to check (for example v0.2.31)
         required: false
         type: string
-if: vars.UPSTREAM_RELEASE_AUTOMATION_ENABLED == 'true'
+if: needs.preflight.outputs.missing == 'true'
+jobs:
+  preflight:
+    if: vars.UPSTREAM_RELEASE_AUTOMATION_ENABLED == 'true'
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    outputs:
+      missing: ${{ steps.check.outputs.missing }}
+    steps:
+      - id: check
+        name: Skip inference for published releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ github.event.inputs.upstream_tag }}
+        run: |
+          set -euo pipefail
+          tag="${UPSTREAM_TAG:-$(gh api repos/Wei-Shaw/sub2api/releases/latest --jq .tag_name)}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Expected a stable vMAJOR.MINOR.PATCH tag.' >&2
+            exit 1
+          fi
+          # Fork releases are prereleases, so /releases/latest would miss them.
+          published="$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          if grep -Fxq "$tag-h4rvey.1" <<<"$published"; then
+            echo "$tag-h4rvey.1 is already published."
+          else
+            echo 'missing=true' >> "$GITHUB_OUTPUT"
+          fi
 permissions:
   contents: read
   actions: read
