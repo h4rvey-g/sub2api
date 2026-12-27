@@ -23,6 +23,7 @@ jobs:
       contents: read
     outputs:
       skip: ${{ steps.source.outputs.skip }}
+      sync_main: ${{ steps.source.outputs.sync_main }}
       upstream_tag: ${{ steps.source.outputs.upstream_tag }}
       upstream_sha: ${{ steps.source.outputs.upstream_sha }}
       custom_tag: ${{ steps.source.outputs.custom_tag }}
@@ -52,14 +53,19 @@ jobs:
           custom_tag="v${custom_version}"
           release_json="$(gh api "repos/Wei-Shaw/sub2api/releases/tags/${UPSTREAM_TAG}")"
           jq -e --arg tag "$UPSTREAM_TAG" '.tag_name == $tag and .draft == false and .prerelease == false' <<<"$release_json" >/dev/null
+          release_exists=false
           if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${custom_tag}" >/dev/null 2>&1; then
-            echo "Fork release ${custom_tag} already exists; nothing to do."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            exit 0
+            release_exists=true
           fi
 
           cp patches/insufficient-balance-zh.patch "$RUNNER_TEMP/insufficient-balance-zh.patch"
           git remote add upstream https://github.com/Wei-Shaw/sub2api.git
+          git fetch --no-tags upstream refs/heads/main:refs/remotes/upstream/main
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          sync_main=false
+          if ! git merge-base --is-ancestor refs/remotes/upstream/main refs/remotes/origin/main; then
+            sync_main=true
+          fi
           git fetch --no-tags upstream "refs/tags/${UPSTREAM_TAG}:refs/tags/upstream/${UPSTREAM_TAG}"
           upstream_sha="$(git rev-parse "refs/tags/upstream/${UPSTREAM_TAG}^{commit}")"
 
@@ -91,7 +97,8 @@ jobs:
 
           tested_tree="$(git write-tree)"
           {
-            echo "skip=false"
+            echo "skip=${release_exists}"
+            echo "sync_main=${sync_main}"
             echo "upstream_tag=${UPSTREAM_TAG}"
             echo "upstream_sha=${upstream_sha}"
             echo "custom_version=${custom_version}"
@@ -114,7 +121,7 @@ jobs:
 
   publish-source-tag:
     needs: validate-and-test
-    if: needs.validate-and-test.outputs.skip != 'true'
+    if: needs.validate-and-test.outputs.skip != 'true' || needs.validate-and-test.outputs.sync_main == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -124,8 +131,52 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+
+      - name: Sync fork main with upstream
+        id: sync-main
+        if: needs.validate-and-test.outputs.sync_main == 'true'
+        env:
+          SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/Wei-Shaw/sub2api.git
+          git fetch --no-tags upstream refs/heads/main:refs/remotes/upstream/main
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          if git merge-base --is-ancestor refs/remotes/upstream/main refs/remotes/origin/main; then
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git switch --detach refs/remotes/origin/main
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-edit --no-ff refs/remotes/upstream/main -m 'chore: sync upstream main'
+          workflow_changes="$(git diff --name-only refs/remotes/origin/main HEAD -- .github/workflows)"
+          if [[ -n "$workflow_changes" && -z "$SYNC_TOKEN" ]]; then
+            echo "Upstream changed workflow files; set UPSTREAM_SYNC_TOKEN to a fine-grained token with Contents: write and Workflows: write before syncing main." >&2
+            printf '%s\n' "$workflow_changes" >&2
+            exit 1
+          fi
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v6
+        if: steps.sync-main.outputs.updated == 'true'
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Test patched fork main
+        if: steps.sync-main.outputs.updated == 'true'
+        working-directory: backend
+        run: go test ./internal/server/middleware
+
+      - name: Push synchronized fork main
+        if: steps.sync-main.outputs.updated == 'true'
+        run: git push origin HEAD:refs/heads/main
 
       - name: Create the patched source tag
+        if: needs.validate-and-test.outputs.skip != 'true'
         id: tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -143,7 +194,7 @@ jobs:
             exit 0
           fi
 
-          git remote add upstream https://github.com/Wei-Shaw/sub2api.git
+          git remote get-url upstream >/dev/null 2>&1 || git remote add upstream https://github.com/Wei-Shaw/sub2api.git
           git fetch --no-tags upstream "refs/tags/${UPSTREAM_TAG}:refs/tags/upstream/${UPSTREAM_TAG}"
           [[ "$(git rev-parse "refs/tags/upstream/${UPSTREAM_TAG}^{commit}")" == "$UPSTREAM_SHA" ]]
 
@@ -180,7 +231,7 @@ jobs:
           echo "custom_tag=${CUSTOM_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Dispatch the existing release and GHCR publishing workflow
-        if: steps.tag.outputs.skip != 'true'
+        if: needs.validate-and-test.outputs.skip != 'true' && steps.tag.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           CUSTOM_TAG: ${{ needs.validate-and-test.outputs.custom_tag }}
